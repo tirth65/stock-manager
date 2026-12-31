@@ -1,4 +1,4 @@
-const CACHE_NAME = "shopstock-v4";
+const CACHE_NAME = "shopstock-v5";
 const APP_ASSETS = [
   "/",
   "/index.html",

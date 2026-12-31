@@ -512,6 +512,477 @@
       };
     },
 
+    // --- Item Usage & Similarity Analytics Engine ---
+    _parseISO(iso) {
+      const parts = String(iso || "").split("-");
+      if (parts.length !== 3) return null;
+      const y = parseInt(parts[0], 10);
+      const m = parseInt(parts[1], 10) - 1;
+      const d = parseInt(parts[2], 10);
+      if (!Number.isFinite(y) || !Number.isFinite(m) || !Number.isFinite(d)) return null;
+      return new Date(y, m, d);
+    },
+
+    _toISO(dateObj) {
+      const y = dateObj.getFullYear();
+      const m = String(dateObj.getMonth() + 1).padStart(2, "0");
+      const day = String(dateObj.getDate()).padStart(2, "0");
+      return `${y}-${m}-${day}`;
+    },
+
+    _diffDays(isoA, isoB) {
+      const a = this._parseISO(isoA);
+      const b = this._parseISO(isoB);
+      if (!a || !b) return 0;
+      const msPerDay = 86400000;
+      return Math.round((b.getTime() - a.getTime()) / msPerDay);
+    },
+
+    _monthKeyOffset(offsetMonths) {
+      const now = new Date();
+      const d = new Date(now.getFullYear(), now.getMonth() + offsetMonths, 1);
+      return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}`;
+    },
+
+    _shortMonthLabel(ym) {
+      const parts = String(ym || "").split("-");
+      if (parts.length !== 2) return ym;
+      const names = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
+      const idx = parseInt(parts[1], 10) - 1;
+      return names[idx] || parts[1];
+    },
+
+    /**
+     * Computes item purchase frequency, reorder intervals, multi-month consistency (CV),
+     * and symmetric similarity score comparing Current vs Previous period (default: This Month vs Last Month).
+     */
+    analyzeItemUsage({
+      period = "1y",
+      fromDate = "",
+      toDate = "",
+      retailerId = "all",
+      compareMode = "mom", // "mom" (This Month vs Last Month) | "period" (Selected Duration vs Previous Equal Duration)
+      usePace = false,
+      tolerancePct = 15, // ±15% => Similarity >= 85% counts as "Almost Same"
+      sortBy = "freq", // freq | qty | similar | up | down | recent
+      search = "",
+      trendFilter = "all" // all | steady | up | down | changed_new_stopped
+    } = {}) {
+      const now = new Date();
+      const today = this._toISO(now);
+      const daysInCurrMonth = new Date(now.getFullYear(), now.getMonth() + 1, 0).getDate();
+      const elapsedDaysCurrMonth = Math.max(1, now.getDate());
+      const monthInProgress = elapsedDaysCurrMonth < daysInCurrMonth;
+
+      // 1. Determine duration filter window for Purchase Frequency ("Bought X times")
+      const filteredOrders = this.getOrdersFiltered({
+        period,
+        fromDate,
+        toDate,
+        retailerId,
+        status: "all",
+        search: ""
+      });
+
+      // 2. Determine comparison windows (Current vs Previous)
+      let currStart = "";
+      let currEnd = "";
+      let prevStart = "";
+      let prevEnd = "";
+      let currLabel = "This Month";
+      let prevLabel = "Last Month";
+      let paceActive = false;
+
+      const effectiveCompare = (compareMode === "period" && period !== "all") ? "period" : "mom";
+
+      if (effectiveCompare === "mom") {
+        const currMonthStart = new Date(now.getFullYear(), now.getMonth(), 1);
+        const currMonthEnd = new Date(now.getFullYear(), now.getMonth() + 1, 0);
+        const prevMonthStart = new Date(now.getFullYear(), now.getMonth() - 1, 1);
+        const prevMonthEnd = new Date(now.getFullYear(), now.getMonth(), 0);
+        currStart = this._toISO(currMonthStart);
+        currEnd = this._toISO(currMonthEnd);
+        prevStart = this._toISO(prevMonthStart);
+        prevEnd = this._toISO(prevMonthEnd);
+        currLabel = `${this._shortMonthLabel(this._monthKeyOffset(0))} ${currMonthStart.getFullYear()}`;
+        prevLabel = `${this._shortMonthLabel(this._monthKeyOffset(-1))} ${prevMonthStart.getFullYear()}`;
+        paceActive = Boolean(usePace && monthInProgress);
+      } else {
+        if (period === "month") {
+          const currMonthStart = new Date(now.getFullYear(), now.getMonth(), 1);
+          const prevMonthStart = new Date(now.getFullYear(), now.getMonth() - 1, 1);
+          const prevMonthEnd = new Date(now.getFullYear(), now.getMonth(), 0);
+          currStart = this._toISO(currMonthStart);
+          currEnd = today;
+          prevStart = this._toISO(prevMonthStart);
+          prevEnd = this._toISO(prevMonthEnd);
+          currLabel = "This Month";
+          prevLabel = "Last Month";
+          paceActive = Boolean(usePace && monthInProgress);
+        } else if (period === "custom" && fromDate && toDate) {
+          const s = fromDate <= toDate ? fromDate : toDate;
+          const e = fromDate <= toDate ? toDate : fromDate;
+          const span = Math.max(1, this._diffDays(s, e) + 1);
+          const prevE = this._parseISO(s);
+          prevE.setDate(prevE.getDate() - 1);
+          const prevS = new Date(prevE);
+          prevS.setDate(prevS.getDate() - (span - 1));
+          currStart = s;
+          currEnd = e;
+          prevStart = this._toISO(prevS);
+          prevEnd = this._toISO(prevE);
+          currLabel = "Selected";
+          prevLabel = `Prev ${span}d`;
+        } else {
+          const daysMap = { "30d": 30, "90d": 90, "180d": 180, "1y": 365 };
+          const span = daysMap[period] || 30;
+          const cStart = this._parseISO(today);
+          cStart.setDate(cStart.getDate() - (span - 1));
+          const pEnd = new Date(cStart);
+          pEnd.setDate(pEnd.getDate() - 1);
+          const pStart = new Date(pEnd);
+          pStart.setDate(pStart.getDate() - (span - 1));
+          currStart = this._toISO(cStart);
+          currEnd = today;
+          prevStart = this._toISO(pStart);
+          prevEnd = this._toISO(pEnd);
+          currLabel = `Last ${span === 365 ? "1Y" : span + "d"}`;
+          prevLabel = `Prev ${span === 365 ? "1Y" : span + "d"}`;
+        }
+      }
+
+      // 3. Build last-6-months keys for sparkline & consistency (CV)
+      const monthKeys = [];
+      for (let i = -5; i <= 0; i++) {
+        monthKeys.push(this._monthKeyOffset(i));
+      }
+      const monthKeySet = new Set(monthKeys);
+
+      // Helper to accumulate item buckets
+      const map = new Map();
+      const getBucket = (order, it) => {
+        const retKey = String(order.retailerName || order.retailerId || "Other").trim().toLowerCase();
+        const nameKey = String(it.itemName || "").trim().toLowerCase();
+        const unitKey = String(it.unit || "pcs").trim().toLowerCase();
+        const key = `${retKey}::${nameKey}::${unitKey}`;
+        if (!map.has(key)) {
+          const monthly = {};
+          monthKeys.forEach((mk) => { monthly[mk] = 0; });
+          map.set(key, {
+            key,
+            retailerId: order.retailerId,
+            retailerName: order.retailerName || "Retailer",
+            itemName: String(it.itemName || "").trim(),
+            unit: String(it.unit || "pcs").trim() || "pcs",
+            // Frequency inside selected duration
+            orderIds: new Set(),
+            orderDates: new Set(),
+            totalOrderedQty: 0,
+            totalReceivedQty: 0,
+            totalPendingQty: 0,
+            firstOrderDate: "",
+            lastOrderDate: "",
+            // Comparison window quantities
+            currQty: 0,
+            prevQty: 0,
+            currOrderCount: 0,
+            prevOrderCount: 0,
+            // Monthly buckets (last 6 calendar months)
+            monthly
+          });
+        }
+        return map.get(key);
+      };
+
+      // Scope retailer filter across ALL orders for accurate MoM + 6-month stability
+      const retailerOrders = this.getOrders().filter((o) =>
+        !retailerId || retailerId === "all" || o.retailerId === retailerId
+      );
+
+      // Pass A: Selected period frequency
+      filteredOrders.forEach((order) => {
+        const od = String(order.orderDate || "");
+        (order.items || []).forEach((it) => {
+          if (!String(it.itemName || "").trim()) return;
+          const b = getBucket(order, it);
+          const ord = normalizeQty(it.orderedQty);
+          const rec = normalizeQty(it.receivedQty);
+          const pend = normalizeQty(Math.max(0, ord - rec));
+          b.orderIds.add(order.id);
+          if (od) b.orderDates.add(od);
+          b.totalOrderedQty = normalizeQty(b.totalOrderedQty + ord);
+          b.totalReceivedQty = normalizeQty(b.totalReceivedQty + rec);
+          b.totalPendingQty = normalizeQty(b.totalPendingQty + pend);
+          if (od && (!b.firstOrderDate || od < b.firstOrderDate)) b.firstOrderDate = od;
+          if (od && (!b.lastOrderDate || od > b.lastOrderDate)) b.lastOrderDate = od;
+        });
+      });
+
+      // Pass B: Comparison windows & last 6 months history
+      retailerOrders.forEach((order) => {
+        const od = String(order.orderDate || "");
+        if (!od) return;
+        const ym = od.slice(0, 7);
+        const inCurr = od >= currStart && od <= currEnd;
+        const inPrev = od >= prevStart && od <= prevEnd;
+        const inSpark = monthKeySet.has(ym);
+        if (!inCurr && !inPrev && !inSpark) return;
+
+        const seenCurr = new Set();
+        const seenPrev = new Set();
+
+        (order.items || []).forEach((it) => {
+          if (!String(it.itemName || "").trim()) return;
+          const key = `${String(order.retailerName || order.retailerId || "Other").trim().toLowerCase()}::${String(it.itemName || "").trim().toLowerCase()}::${String(it.unit || "pcs").trim().toLowerCase()}`;
+          // Create bucket if item was active in comparison window (so "Stopped" items still appear!)
+          if (!map.has(key) && !inCurr && !inPrev) return;
+          const b = getBucket(order, it);
+          const ord = normalizeQty(it.orderedQty);
+          if (inCurr) {
+            b.currQty = normalizeQty(b.currQty + ord);
+            if (!seenCurr.has(key)) {
+              b.currOrderCount++;
+              seenCurr.add(key);
+            }
+          }
+          if (inPrev) {
+            b.prevQty = normalizeQty(b.prevQty + ord);
+            if (!seenPrev.has(key)) {
+              b.prevOrderCount++;
+              seenPrev.add(key);
+            }
+          }
+          if (inSpark) {
+            b.monthly[ym] = normalizeQty((b.monthly[ym] || 0) + ord);
+          }
+        });
+      });
+
+      // 4. Compute statistical metrics for each item
+      const tol = Math.max(0.01, Math.min(0.5, Number(tolerancePct || 15) / 100));
+      const allRows = [];
+
+      map.forEach((b) => {
+        const orderCount = b.orderIds.size;
+        const sortedDates = Array.from(b.orderDates).sort();
+        let avgDaysBetween = null;
+        if (sortedDates.length >= 2) {
+          let gapSum = 0;
+          for (let i = 1; i < sortedDates.length; i++) {
+            gapSum += Math.max(0, this._diffDays(sortedDates[i - 1], sortedDates[i]));
+          }
+          avgDaysBetween = Math.round((gapSum / (sortedDates.length - 1)) * 10) / 10;
+        }
+
+        const avgQtyPerOrder = orderCount > 0 ? normalizeQty(b.totalOrderedQty / orderCount) : 0;
+        const daysSinceLast = b.lastOrderDate ? Math.max(0, this._diffDays(b.lastOrderDate, today)) : null;
+
+        // Effective current quantity (optional daily-pace projection when calendar month is incomplete)
+        const currRaw = normalizeQty(b.currQty);
+        const prevRaw = normalizeQty(b.prevQty);
+        const currEval = paceActive && currRaw > 0
+          ? normalizeQty(currRaw * (daysInCurrMonth / elapsedDaysCurrMonth))
+          : currRaw;
+
+        // Symmetric Similarity Score (bounded 0..100%)
+        let similarityScore = null;
+        let changePct = null;
+        let diffQty = normalizeQty(currEval - prevRaw);
+        let trend = "inactive";
+
+        if (prevRaw > 0 && currEval > 0) {
+          const maxVal = Math.max(prevRaw, currEval);
+          const relDiff = Math.abs(currEval - prevRaw) / maxVal;
+          similarityScore = Math.max(0, Math.min(100, Math.round((1 - relDiff) * 100)));
+          changePct = Math.round(((currEval - prevRaw) / prevRaw) * 100);
+          if (relDiff <= tol) {
+            trend = "steady";
+          } else if (currEval > prevRaw) {
+            trend = "up";
+          } else {
+            trend = "down";
+          }
+        } else if (prevRaw === 0 && currEval > 0) {
+          trend = "new";
+          similarityScore = 0;
+        } else if (prevRaw > 0 && currEval === 0) {
+          trend = "stopped";
+          similarityScore = 0;
+          changePct = -100;
+        }
+
+        // 6-month stability (Coefficient of Variation = stddev / mean over active months)
+        const monthlySeries = monthKeys.map((mk) => ({
+          key: mk,
+          label: this._shortMonthLabel(mk),
+          qty: normalizeQty(b.monthly[mk] || 0)
+        }));
+        const activeMonths = monthlySeries.filter((m) => m.qty > 0).map((m) => m.qty);
+        let cv = null;
+        let stabilityLabel = null;
+        if (activeMonths.length >= 2) {
+          const mean = activeMonths.reduce((a, c) => a + c, 0) / activeMonths.length;
+          if (mean > 0) {
+            const variance = activeMonths.reduce((a, c) => a + Math.pow(c - mean, 2), 0) / activeMonths.length;
+            cv = Math.round((Math.sqrt(variance) / mean) * 100) / 100;
+            stabilityLabel = cv <= 0.25 ? "Very Consistent" : cv <= 0.5 ? "Moderate" : "Variable";
+          }
+        }
+
+        // Weighted moving average suggested next monthly/order qty
+        let suggestedQty = avgQtyPerOrder;
+        if (activeMonths.length >= 3) {
+          const n = activeMonths.length;
+          suggestedQty = Math.round(0.5 * activeMonths[n - 1] + 0.3 * activeMonths[n - 2] + 0.2 * activeMonths[n - 3]);
+        } else if (activeMonths.length === 2) {
+          suggestedQty = Math.round(0.6 * activeMonths[1] + 0.4 * activeMonths[0]);
+        } else if (activeMonths.length === 1) {
+          suggestedQty = Math.round(activeMonths[0]);
+        }
+
+        allRows.push({
+          key: b.key,
+          retailerId: b.retailerId,
+          retailerName: b.retailerName,
+          itemName: b.itemName,
+          unit: b.unit,
+          orderCount,
+          totalOrderedQty: b.totalOrderedQty,
+          totalReceivedQty: b.totalReceivedQty,
+          totalPendingQty: b.totalPendingQty,
+          avgQtyPerOrder,
+          avgDaysBetween,
+          firstOrderDate: b.firstOrderDate,
+          lastOrderDate: b.lastOrderDate,
+          daysSinceLast,
+          currQty: currRaw,
+          currEvalQty: currEval,
+          prevQty: prevRaw,
+          currOrderCount: b.currOrderCount,
+          prevOrderCount: b.prevOrderCount,
+          diffQty,
+          changePct,
+          similarityScore,
+          trend,
+          cv,
+          stabilityLabel,
+          suggestedQty,
+          monthlySeries
+        });
+      });
+
+      // Summary counts before trendFilter & search
+      const summary = {
+        totalUniqueItems: allRows.length,
+        totalOrdersInPeriod: filteredOrders.length,
+        steadyCount: allRows.filter((r) => r.trend === "steady").length,
+        upCount: allRows.filter((r) => r.trend === "up").length,
+        downCount: allRows.filter((r) => r.trend === "down").length,
+        newCount: allRows.filter((r) => r.trend === "new").length,
+        stoppedCount: allRows.filter((r) => r.trend === "stopped").length
+      };
+
+      // Filter by trend & search
+      const q = String(search || "").trim().toLowerCase();
+      let rows = allRows.filter((r) => {
+        if (trendFilter === "steady" && r.trend !== "steady") return false;
+        if (trendFilter === "up" && r.trend !== "up") return false;
+        if (trendFilter === "down" && r.trend !== "down") return false;
+        if (trendFilter === "new_stopped" && r.trend !== "new" && r.trend !== "stopped") return false;
+        if (q && !r.itemName.toLowerCase().includes(q) && !r.retailerName.toLowerCase().includes(q)) return false;
+        return true;
+      });
+
+      // Sort
+      rows.sort((a, b) => {
+        if (sortBy === "qty") {
+          return b.totalOrderedQty - a.totalOrderedQty || b.orderCount - a.orderCount;
+        }
+        if (sortBy === "similar") {
+          const sa = a.similarityScore === null ? -1 : a.similarityScore;
+          const sb = b.similarityScore === null ? -1 : b.similarityScore;
+          return sb - sa || b.currQty - a.currQty;
+        }
+        if (sortBy === "up") {
+          const ca = a.trend === "new" ? 9999 : (a.changePct === null ? -9999 : a.changePct);
+          const cb = b.trend === "new" ? 9999 : (b.changePct === null ? -9999 : b.changePct);
+          return cb - ca || b.diffQty - a.diffQty;
+        }
+        if (sortBy === "down") {
+          const ca = a.changePct === null ? 9999 : a.changePct;
+          const cb = b.changePct === null ? 9999 : b.changePct;
+          return ca - cb || a.diffQty - b.diffQty;
+        }
+        if (sortBy === "recent") {
+          const da = a.daysSinceLast === null ? -1 : a.daysSinceLast;
+          const db = b.daysSinceLast === null ? -1 : b.daysSinceLast;
+          return db - da;
+        }
+        // default: most times bought
+        return b.orderCount - a.orderCount || b.totalOrderedQty - a.totalOrderedQty || a.itemName.localeCompare(b.itemName);
+      });
+
+      return {
+        rows,
+        summary,
+        meta: {
+          period,
+          compareMode: effectiveCompare,
+          currLabel,
+          prevLabel,
+          currStart,
+          currEnd,
+          prevStart,
+          prevEnd,
+          tolerancePct: Math.round(tol * 100),
+          monthInProgress,
+          elapsedDaysCurrMonth,
+          daysInCurrMonth,
+          paceActive
+        }
+      };
+    },
+
+    exportAnalyticsCSV(rows, meta) {
+      const esc = (v) => {
+        const s = String(v ?? "");
+        return /[",\n]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s;
+      };
+      const header = [
+        "Item",
+        "Retailer",
+        "Unit",
+        "Times Bought",
+        "Total Ordered Qty",
+        "Avg Qty / Order",
+        "Avg Days Between Orders",
+        `${meta.prevLabel} Qty`,
+        `${meta.currLabel} Qty`,
+        "Similarity %",
+        "Change %",
+        "Trend",
+        "6-Month Stability",
+        "Last Ordered Date"
+      ];
+      const body = (rows || []).map((r) => [
+        r.itemName,
+        r.retailerName,
+        r.unit,
+        r.orderCount,
+        r.totalOrderedQty,
+        r.avgQtyPerOrder,
+        r.avgDaysBetween === null ? "-" : r.avgDaysBetween,
+        r.prevQty,
+        r.currQty,
+        r.similarityScore === null ? "-" : `${r.similarityScore}%`,
+        r.changePct === null ? (r.trend === "new" ? "New" : "-") : `${r.changePct}%`,
+        r.trend === "steady" ? "Almost Same" : r.trend,
+        r.stabilityLabel || "-",
+        r.lastOrderDate || "-"
+      ]);
+      return [header, ...body].map((row) => row.map(esc).join(",")).join("\n");
+    },
+
     getOrder(id) {
       return this.state.orders.find((o) => o.id === id) || null;
     },
@@ -765,9 +1236,85 @@
       );
       this.state.items.push(iSmallSpoon, iBigSpoon, iMiniSpoon, iPlate, iCup, iBag);
 
-      const seq = this.state.settings.nextOrderSeq || 1;
+      const nowDate = new Date();
+      const prevMonthD = new Date(nowDate.getFullYear(), nowDate.getMonth() - 1, 12);
+      const twoMonthsD = new Date(nowDate.getFullYear(), nowDate.getMonth() - 2, 10);
+      const prevMonthISO = this._toISO(prevMonthD);
+      const twoMonthsISO = this._toISO(twoMonthsD);
+
+      let seq = this.state.settings.nextOrderSeq || 1;
       const prefix = this.state.settings.orderPrefix || "ORD";
-      const ordNum = `${prefix}-${String(seq).padStart(4, "0")}`;
+
+      const sampleOlder1 = {
+        id: uid("ord"),
+        orderNumber: `${prefix}-${String(seq++).padStart(4, "0")}`,
+        retailerId: ramdevId,
+        retailerName: "Ramdev",
+        orderDate: twoMonthsISO,
+        notes: "Example 2 months ago order",
+        status: "completed",
+        items: [
+          { itemId: iSmallSpoon.id, itemName: iSmallSpoon.name, unit: iSmallSpoon.unit, orderedQty: 3, receivedQty: 3 },
+          { itemId: iBigSpoon.id, itemName: iBigSpoon.name, unit: iBigSpoon.unit, orderedQty: 2, receivedQty: 2 }
+        ],
+        receivingLogs: [],
+        createdAt: now,
+        updatedAt: now
+      };
+
+      const sampleOlder2 = {
+        id: uid("ord"),
+        orderNumber: `${prefix}-${String(seq++).padStart(4, "0")}`,
+        retailerId: ramdevId,
+        retailerName: "Ramdev",
+        orderDate: prevMonthISO,
+        notes: "Example last month order",
+        status: "completed",
+        items: [
+          { itemId: iSmallSpoon.id, itemName: iSmallSpoon.name, unit: iSmallSpoon.unit, orderedQty: 3, receivedQty: 3 },
+          { itemId: iBigSpoon.id, itemName: iBigSpoon.name, unit: iBigSpoon.unit, orderedQty: 2, receivedQty: 2 },
+          { itemId: iPlate.id, itemName: iPlate.name, unit: iPlate.unit, orderedQty: 6, receivedQty: 6 }
+        ],
+        receivingLogs: [],
+        createdAt: now,
+        updatedAt: now
+      };
+
+      const samplePrevShree = {
+        id: uid("ord"),
+        orderNumber: `${prefix}-${String(seq++).padStart(4, "0")}`,
+        retailerId: shreeId,
+        retailerName: "Shree Traders",
+        orderDate: prevMonthISO,
+        notes: "Example last month disposables",
+        status: "completed",
+        items: [
+          { itemId: iCup.id, itemName: iCup.name, unit: iCup.unit, orderedQty: 4, receivedQty: 4 },
+          { itemId: iBag.id, itemName: iBag.name, unit: iBag.unit, orderedQty: 5, receivedQty: 5 }
+        ],
+        receivingLogs: [],
+        createdAt: now,
+        updatedAt: now
+      };
+
+      const sampleCurrShree = {
+        id: uid("ord"),
+        orderNumber: `${prefix}-${String(seq++).padStart(4, "0")}`,
+        retailerId: shreeId,
+        retailerName: "Shree Traders",
+        orderDate: yesterday,
+        notes: "Example this month disposables",
+        status: "completed",
+        items: [
+          { itemId: iCup.id, itemName: iCup.name, unit: iCup.unit, orderedQty: 7, receivedQty: 7 },
+          { itemId: iBag.id, itemName: iBag.name, unit: iBag.unit, orderedQty: 5, receivedQty: 5 }
+        ],
+        receivingLogs: [],
+        createdAt: now,
+        updatedAt: now
+      };
+
+      const ordNum = `${prefix}-${String(seq++).padStart(4, "0")}`;
       const sampleOrder = {
         id: uid("ord"),
         orderNumber: ordNum,
@@ -796,8 +1343,8 @@
         createdAt: now,
         updatedAt: now
       };
-      this.state.orders.unshift(sampleOrder);
-      this.state.settings.nextOrderSeq = seq + 1;
+      this.state.orders.unshift(sampleOlder1, sampleOlder2, samplePrevShree, sampleCurrShree, sampleOrder);
+      this.state.settings.nextOrderSeq = seq;
       await this.persist();
     },
 

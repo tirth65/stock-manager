@@ -527,6 +527,135 @@
     return { doc, fileName };
   }
 
+  function buildAnalyticsDoc(rows, meta, settings, periodLabel = "Last 1 Year", retailerLabel = "All Retailers") {
+    const { jsPDF } = window.jspdf;
+    const doc = new jsPDF({ orientation: "portrait", unit: "pt", format: "a4" });
+    const pageW = doc.internal.pageSize.getWidth();
+    const pageH = doc.internal.pageSize.getHeight();
+    const margin = 34;
+    const teal = [15, 118, 110];
+    const slate = [15, 23, 42];
+    const muted = [100, 116, 139];
+    const green = [5, 150, 105];
+    const amber = [180, 83, 9];
+    const lightBg = [241, 245, 249];
+
+    doc.setFillColor(...teal);
+    doc.rect(0, 0, pageW, 10, "F");
+
+    let y = 38;
+    doc.setTextColor(...slate);
+    doc.setFont("helvetica", "bold");
+    doc.setFontSize(18);
+    doc.text(String(settings.shopName || "My Shop"), margin, y);
+
+    doc.setFont("helvetica", "bold");
+    doc.setFontSize(13);
+    doc.setTextColor(...teal);
+    doc.text("ITEM USAGE & ANALYSIS REPORT", pageW - margin, y, { align: "right" });
+
+    doc.setFont("helvetica", "normal");
+    doc.setFontSize(9);
+    doc.setTextColor(...muted);
+    y += 15;
+    doc.text(`Duration: ${periodLabel}  |  Retailer: ${retailerLabel}`, margin, y);
+    doc.text(`Compare: ${meta.prevLabel} vs ${meta.currLabel} (±${meta.tolerancePct}% steady band)`, pageW - margin, y, { align: "right" });
+
+    const steadyCount = rows.filter((r) => r.trend === "steady").length;
+    const upCount = rows.filter((r) => r.trend === "up").length;
+    const downCount = rows.filter((r) => r.trend === "down").length;
+
+    const boxY = y + 14;
+    doc.setFillColor(...lightBg);
+    doc.roundedRect(margin, boxY, pageW - margin * 2, 34, 6, 6, "F");
+    doc.setFont("helvetica", "bold");
+    doc.setFontSize(9);
+    doc.setTextColor(...slate);
+    doc.text(`Items Analyzed: ${rows.length}`, margin + 12, boxY + 21);
+    doc.text(
+      `Almost Same: ${steadyCount}   |   Increased: ${upCount}   |   Decreased: ${downCount}`,
+      pageW - margin - 12,
+      boxY + 21,
+      { align: "right" }
+    );
+
+    const trendText = (r) => {
+      if (r.trend === "steady") return `Same (${r.similarityScore}%)`;
+      if (r.trend === "up") return `Up +${r.changePct}%`;
+      if (r.trend === "down") return `Down ${r.changePct}%`;
+      if (r.trend === "new") return "New";
+      if (r.trend === "stopped") return "Stopped";
+      return "-";
+    };
+
+    const body = rows.map((r) => [
+      r.itemName,
+      r.retailerName,
+      `${r.orderCount}x`,
+      `${formatQty(r.totalOrderedQty)} ${r.unit}`,
+      formatQty(r.prevQty),
+      formatQty(r.currQty),
+      r.similarityScore === null ? "-" : `${r.similarityScore}%`,
+      trendText(r)
+    ]);
+
+    doc.autoTable({
+      startY: boxY + 46,
+      head: [["Item", "Retailer", "Times", "Total Qty", meta.prevLabel, meta.currLabel, "Match", "Trend"]],
+      body,
+      theme: "grid",
+      margin: { left: margin, right: margin },
+      styles: {
+        font: "helvetica",
+        fontSize: 8.2,
+        cellPadding: 5,
+        textColor: slate,
+        lineColor: [226, 232, 240],
+        lineWidth: 0.5
+      },
+      headStyles: {
+        fillColor: teal,
+        textColor: [255, 255, 255],
+        fontStyle: "bold",
+        fontSize: 8.2
+      },
+      alternateRowStyles: { fillColor: [248, 250, 252] },
+      columnStyles: {
+        0: { cellWidth: "auto" },
+        1: { cellWidth: 70 },
+        2: { cellWidth: 38, halign: "center", fontStyle: "bold" },
+        3: { cellWidth: 66, halign: "right" },
+        4: { cellWidth: 48, halign: "right" },
+        5: { cellWidth: 48, halign: "right" },
+        6: { cellWidth: 42, halign: "center" },
+        7: { cellWidth: 68, halign: "center", fontStyle: "bold" }
+      },
+      didParseCell(data) {
+        if (data.section === "body" && data.column.index === 7) {
+          const val = String(data.cell.raw || "");
+          if (val.startsWith("Same")) data.cell.styles.textColor = green;
+          else if (val.startsWith("Up")) data.cell.styles.textColor = teal;
+          else if (val.startsWith("Down") || val === "Stopped") data.cell.styles.textColor = amber;
+        }
+      }
+    });
+
+    const pages = doc.getNumberOfPages();
+    for (let p = 1; p <= pages; p++) {
+      doc.setPage(p);
+      doc.setDrawColor(226, 232, 240);
+      doc.line(margin, pageH - 32, pageW - margin, pageH - 32);
+      doc.setFont("helvetica", "normal");
+      doc.setFontSize(7.8);
+      doc.setTextColor(...muted);
+      doc.text(`Similarity = 1 - |Curr - Prev| / max(Curr, Prev). Steady = within ±${meta.tolerancePct}% difference.`, margin, pageH - 18);
+      doc.text(`Page ${p} of ${pages}`, pageW - margin, pageH - 18, { align: "right" });
+    }
+
+    const fileName = `${sanitizeFilename(settings.shopName || "ShopStock")}_Item_Analysis_${window.Store.todayISO()}.pdf`;
+    return { doc, fileName };
+  }
+
   window.PDFHelper = {
     formatDateDisplay,
     formatQty,
@@ -594,6 +723,40 @@
           await navigator.share({
             title: `Order History — ${periodLabel}`,
             text: `${settings.shopName || "My Shop"} order history (${periodLabel} · ${retailerLabel})`,
+            files: [file]
+          });
+          return { ok: true, method: "native-share", fileName };
+        } catch (err) {
+          if (err && err.name === "AbortError") return { ok: false, cancelled: true };
+        }
+      }
+      doc.save(fileName);
+      return { ok: true, method: "downloaded-fallback", fileName };
+    },
+
+    downloadAnalyticsPDF(rows, meta, settings, periodLabel = "Last 1 Year", retailerLabel = "All Retailers") {
+      if (!hasJsPDF()) {
+        window.print();
+        return { ok: false, fallback: "print" };
+      }
+      const { doc, fileName } = buildAnalyticsDoc(rows, meta, settings, periodLabel, retailerLabel);
+      doc.save(fileName);
+      return { ok: true, fileName };
+    },
+
+    async shareAnalyticsPDF(rows, meta, settings, periodLabel = "Last 1 Year", retailerLabel = "All Retailers") {
+      if (!hasJsPDF()) {
+        window.print();
+        return { ok: false, fallback: "print" };
+      }
+      const { doc, fileName } = buildAnalyticsDoc(rows, meta, settings, periodLabel, retailerLabel);
+      const blob = doc.output("blob");
+      const file = new File([blob], fileName, { type: "application/pdf" });
+      if (navigator.canShare && navigator.canShare({ files: [file] })) {
+        try {
+          await navigator.share({
+            title: `Item Usage Analysis — ${periodLabel}`,
+            text: `${settings.shopName || "My Shop"} item usage & month comparison (${meta.prevLabel} vs ${meta.currLabel})`,
             files: [file]
           });
           return { ok: true, method: "native-share", fileName };

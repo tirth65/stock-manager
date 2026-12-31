@@ -10,6 +10,7 @@
 
     // Search & filter states
     retailerSearch: "",
+    itemsSubTab: "list", // list | analytics
     itemsSearch: "",
     itemsRetailerFilter: "all",
     ordersFilter: "all", // all | open | pending | partial | completed
@@ -18,6 +19,20 @@
     ordersToDate: Store.todayISO(),
     ordersRetailerFilter: "all",
     ordersSearch: "",
+
+    // Item Usage & Analysis filter state
+    analytics: {
+      period: "1y", // 1y | month | 30d | 90d | 180d | all | custom
+      fromDate: Store.dateDaysAgoISO(365),
+      toDate: Store.todayISO(),
+      retailerId: "all",
+      compareMode: "mom", // mom | period
+      usePace: false,
+      tolerancePct: 15,
+      sortBy: "freq", // freq | qty | similar | up | down | recent
+      trendFilter: "all", // all | steady | up | down | new_stopped
+      search: ""
+    },
 
     // New Order draft (persists while switching tabs to check items)
     orderDraft: {
@@ -280,12 +295,17 @@
         actionBtn.setAttribute("aria-label", "Edit Retailer");
         actionBtn.onclick = () => ret && this.openRetailerModal(ret);
       } else if (this.view === "items") {
-        titleEl.textContent = "All Items";
-        subEl.textContent = `${Store.state.items.length} item${Store.state.items.length === 1 ? "" : "s"} across all retailers`;
-        actionBtn.hidden = false;
-        actionBtn.innerHTML = icon("plus");
-        actionBtn.setAttribute("aria-label", "Add Item");
-        actionBtn.onclick = () => this.openItemModal(null, this.itemsRetailerFilter !== "all" ? this.itemsRetailerFilter : null);
+        if (this.itemsSubTab === "analytics") {
+          titleEl.textContent = "Usage & Analysis";
+          subEl.textContent = "Purchase count & month comparison";
+        } else {
+          titleEl.textContent = "All Items";
+          subEl.textContent = `${Store.state.items.length} item${Store.state.items.length === 1 ? "" : "s"} across all retailers`;
+          actionBtn.hidden = false;
+          actionBtn.innerHTML = icon("plus");
+          actionBtn.setAttribute("aria-label", "Add Item");
+          actionBtn.onclick = () => this.openItemModal(null, this.itemsRetailerFilter !== "all" ? this.itemsRetailerFilter : null);
+        }
       } else if (this.view === "order") {
         titleEl.textContent = "New Order";
         subEl.textContent = "Enter qty, confirm & share PDF";
@@ -435,6 +455,22 @@
         </div>
       `;
 
+      const insightSnap = orders.length > 0 ? Store.analyzeItemUsage({ period: "1y", compareMode: "mom", tolerancePct: this.analytics.tolerancePct }) : null;
+      const insightBanner = insightSnap ? `
+        <div class="home-insight-banner" id="home-open-analytics">
+          <div class="home-insight-left">
+            <div class="stat-icon teal">${icon("barChart")}</div>
+            <div style="min-width:0">
+              <div style="font-size:14.5px;font-weight:700;color:var(--text)">Item Usage &amp; Analysis</div>
+              <div style="font-size:12px;color:var(--text-muted)">
+                ${insightSnap.summary.steadyCount} almost same · ${insightSnap.summary.upCount} up · ${insightSnap.summary.downCount} down (${this.esc(insightSnap.meta.prevLabel)} vs ${this.esc(insightSnap.meta.currLabel)})
+              </div>
+            </div>
+          </div>
+          <div class="retailer-chevron">${icon("chevronRight")}</div>
+        </div>
+      ` : "";
+
       const pendingSection = pending.entries.length > 0 ? `
         <div class="section">
           <div class="section-header">
@@ -465,11 +501,18 @@
         </div>
       ` : "";
 
-      return `${hero}${stats}${pendingSection}${recentSection}`;
+      return `${hero}${stats}${insightBanner}${pendingSection}${recentSection}`;
     },
 
     bindHome() {
       const main = document.getElementById("main-content");
+      const openAnalytics = main.querySelector("#home-open-analytics");
+      if (openAnalytics) {
+        openAnalytics.addEventListener("click", () => {
+          this.itemsSubTab = "analytics";
+          this.navigate("items");
+        });
+      }
       main.querySelectorAll("[data-go]").forEach((el) => {
         el.addEventListener("click", () => this.navigate(el.dataset.go));
       });
@@ -730,6 +773,21 @@
     // ALL ITEMS CATALOG VIEW
     // =========================================================================
     renderItems() {
+      const switcher = `
+        <div class="segmented" role="tablist" aria-label="Items view switch">
+          <button type="button" class="seg-btn ${this.itemsSubTab === "list" ? "active" : ""}" data-items-subtab="list">
+            ${icon("grid")} All Items
+          </button>
+          <button type="button" class="seg-btn ${this.itemsSubTab === "analytics" ? "active" : ""}" data-items-subtab="analytics">
+            ${icon("barChart")} Usage &amp; Analysis
+          </button>
+        </div>
+      `;
+
+      if (this.itemsSubTab === "analytics") {
+        return `${switcher}${this.renderItemAnalytics()}`;
+      }
+
       const retailers = Store.getRetailers();
       if (this.itemsRetailerFilter !== "all" && !Store.getRetailer(this.itemsRetailerFilter)) {
         this.itemsRetailerFilter = "all";
@@ -769,6 +827,7 @@
 
       if (retailers.length === 0) {
         return `
+          ${switcher}
           <div class="empty-state">
             <div class="empty-icon">${icon("store")}</div>
             <h3 class="empty-title">Add a retailer first</h3>
@@ -780,7 +839,7 @@
 
       if (allItems.length === 0) {
         return `
-          ${searchBar}${chips}
+          ${switcher}${searchBar}${chips}
           <div class="empty-state">
             <div class="empty-icon">${icon("grid")}</div>
             <h3 class="empty-title">${q ? "No matching items" : "No items added yet"}</h3>
@@ -826,11 +885,260 @@
         `);
       });
 
-      return `${searchBar}${chips}${sections.join("")}`;
+      return `${switcher}${searchBar}${chips}${sections.join("")}`;
+    },
+
+    getAnalyticsPeriodLabel() {
+      switch (this.analytics.period) {
+        case "month": return "This Month";
+        case "30d": return "Last 30 Days";
+        case "90d": return "Last 3 Months";
+        case "180d": return "Last 6 Months";
+        case "1y": return "Last 1 Year";
+        case "all": return "All Time";
+        case "custom":
+          if (this.analytics.fromDate && this.analytics.toDate) {
+            return `${this.fmtDate(this.analytics.fromDate)} – ${this.fmtDate(this.analytics.toDate)}`;
+          }
+          return "Custom Dates";
+        default: return "Last 1 Year";
+      }
+    },
+
+    renderItemAnalytics() {
+      const a = this.analytics;
+      const retailers = Store.getRetailers();
+      if (a.retailerId !== "all" && !Store.getRetailer(a.retailerId)) {
+        a.retailerId = "all";
+      }
+
+      if (Store.state.orders.length === 0) {
+        return `
+          <div class="empty-state">
+            <div class="empty-icon">${icon("barChart")}</div>
+            <h3 class="empty-title">No order history to analyze yet</h3>
+            <p class="empty-text">Place orders across days or months and this screen will show <strong>how many times</strong> you buy each item and which items have <strong>almost the same use</strong> month to month.</p>
+            <button type="button" class="btn btn-primary" id="an-make-order">${icon("cart")} Make First Order</button>
+          </div>
+        `;
+      }
+
+      const result = Store.analyzeItemUsage(a);
+      const { rows, summary, meta } = result;
+
+      const controls = `
+        <div class="filter-select-row">
+          <select class="form-select" id="an-period-select" aria-label="Duration">
+            <option value="1y" ${a.period === "1y" ? "selected" : ""}>Last 1 Year</option>
+            <option value="month" ${a.period === "month" ? "selected" : ""}>This Month</option>
+            <option value="30d" ${a.period === "30d" ? "selected" : ""}>Last 30 Days</option>
+            <option value="90d" ${a.period === "90d" ? "selected" : ""}>Last 3 Months</option>
+            <option value="180d" ${a.period === "180d" ? "selected" : ""}>Last 6 Months</option>
+            <option value="all" ${a.period === "all" ? "selected" : ""}>All Time</option>
+            <option value="custom" ${a.period === "custom" ? "selected" : ""}>Custom Dates</option>
+          </select>
+          <select class="form-select" id="an-retailer-select" aria-label="Retailer filter">
+            <option value="all" ${a.retailerId === "all" ? "selected" : ""}>All Retailers</option>
+            ${retailers.map((r) => `<option value="${this.esc(r.id)}" ${a.retailerId === r.id ? "selected" : ""}>${this.esc(r.name)}</option>`).join("")}
+          </select>
+        </div>
+
+        ${a.period === "custom" ? `
+          <div class="custom-range-box">
+            <div class="form-row-2">
+              <div>
+                <label class="form-label" for="an-from-date">From Date</label>
+                <input type="date" class="form-input" id="an-from-date" value="${this.esc(a.fromDate)}" style="min-height:38px" />
+              </div>
+              <div>
+                <label class="form-label" for="an-to-date">To Date</label>
+                <input type="date" class="form-input" id="an-to-date" value="${this.esc(a.toDate)}" style="min-height:38px" />
+              </div>
+            </div>
+          </div>
+        ` : ""}
+
+        <div class="analytics-options-row">
+          <select class="form-select" id="an-compare-select" aria-label="Comparison mode">
+            <option value="mom" ${a.compareMode === "mom" ? "selected" : ""}>This Month vs Last Month</option>
+            <option value="period" ${a.compareMode === "period" ? "selected" : ""} ${a.period === "all" ? "disabled" : ""}>Selected vs Prev Period</option>
+          </select>
+          <select class="form-select" id="an-tolerance-select" aria-label="Same usage tolerance">
+            <option value="10" ${Number(a.tolerancePct) === 10 ? "selected" : ""}>Same: ±10% (Strict)</option>
+            <option value="15" ${Number(a.tolerancePct) === 15 ? "selected" : ""}>Same: ±15% (Balanced)</option>
+            <option value="20" ${Number(a.tolerancePct) === 20 ? "selected" : ""}>Same: ±20% (Flexible)</option>
+          </select>
+        </div>
+
+        <div class="analytics-options-row">
+          <select class="form-select" id="an-sort-select" aria-label="Sort items">
+            <option value="freq" ${a.sortBy === "freq" ? "selected" : ""}>Sort: Most Times Bought</option>
+            <option value="qty" ${a.sortBy === "qty" ? "selected" : ""}>Sort: Highest Total Qty</option>
+            <option value="similar" ${a.sortBy === "similar" ? "selected" : ""}>Sort: Most Similar (Same)</option>
+            <option value="up" ${a.sortBy === "up" ? "selected" : ""}>Sort: Increased Most</option>
+            <option value="down" ${a.sortBy === "down" ? "selected" : ""}>Sort: Decreased Most</option>
+            <option value="recent" ${a.sortBy === "recent" ? "selected" : ""}>Sort: Longest Gap</option>
+          </select>
+          <div style="display:flex;align-items:center;justify-content:flex-end;gap:6px">
+            <button type="button" class="btn btn-outline btn-sm" id="an-export-pdf" ${rows.length === 0 ? "disabled" : ""} style="min-height:38px;padding:0 10px;font-size:12px">${icon("download")} PDF</button>
+            <button type="button" class="btn btn-primary btn-sm" id="an-share-pdf" ${rows.length === 0 ? "disabled" : ""} style="min-height:38px;padding:0 10px;font-size:12px">${icon("share")}</button>
+            <button type="button" class="btn btn-secondary btn-sm" id="an-export-csv" ${rows.length === 0 ? "disabled" : ""} style="min-height:38px;padding:0 10px;font-size:12px">${icon("fileText")}</button>
+          </div>
+        </div>
+
+        ${meta.monthInProgress && meta.compareMode === "mom" ? `
+          <div style="margin-bottom:10px;padding:0 2px">
+            <label class="pace-toggle">
+              <input type="checkbox" id="an-pace-check" ${a.usePace ? "checked" : ""} />
+              Fair daily-pace estimate (Day ${meta.elapsedDaysCurrMonth}/${meta.daysInCurrMonth} of ${this.esc(meta.currLabel)})
+            </label>
+          </div>
+        ` : ""}
+      `;
+
+      const summaryCard = `
+        <div class="history-summary-card">
+          <div class="history-summary-top">
+            <div class="history-summary-title">${this.esc(meta.prevLabel)} vs ${this.esc(meta.currLabel)}</div>
+            <span class="badge badge-teal">${summary.totalOrdersInPeriod} order${summary.totalOrdersInPeriod === 1 ? "" : "s"}</span>
+          </div>
+          <div class="history-stats-row tabular">
+            <div class="history-stat"><div class="history-stat-val text-primary">${summary.totalUniqueItems}</div><div class="history-stat-lbl">Items</div></div>
+            <div class="history-stat"><div class="history-stat-val text-success">${summary.steadyCount}</div><div class="history-stat-lbl">Same</div></div>
+            <div class="history-stat"><div class="history-stat-val" style="color:var(--info)">${summary.upCount}</div><div class="history-stat-lbl">Up</div></div>
+            <div class="history-stat"><div class="history-stat-val text-warn">${summary.downCount + summary.stoppedCount}</div><div class="history-stat-lbl">Down</div></div>
+          </div>
+        </div>
+      `;
+
+      const searchBar = `
+        <div class="search-row">
+          <div class="search-box">
+            ${icon("search")}
+            <input type="text" class="search-input" id="an-search-input" placeholder="Search analyzed items..." value="${this.esc(a.search)}" />
+            ${a.search ? `<button type="button" class="search-clear" id="an-search-clear">${icon("x")}</button>` : ""}
+          </div>
+        </div>
+      `;
+
+      const trendChips = `
+        <div class="chip-scroll">
+          <button type="button" class="chip ${a.trendFilter === "all" ? "active" : ""}" data-trend-filter="all">All (${summary.totalUniqueItems})</button>
+          <button type="button" class="chip ${a.trendFilter === "steady" ? "active" : ""}" data-trend-filter="steady">${icon("equal")} Almost Same (${summary.steadyCount})</button>
+          <button type="button" class="chip ${a.trendFilter === "up" ? "active" : ""}" data-trend-filter="up">${icon("trendUp")} Increased (${summary.upCount})</button>
+          <button type="button" class="chip ${a.trendFilter === "down" ? "active" : ""}" data-trend-filter="down">${icon("trendDown")} Decreased (${summary.downCount})</button>
+          <button type="button" class="chip ${a.trendFilter === "new_stopped" ? "active" : ""}" data-trend-filter="new_stopped">New / Stopped (${summary.newCount + summary.stoppedCount})</button>
+        </div>
+      `;
+
+      const trendBadge = (r) => {
+        if (r.trend === "steady") {
+          return `<span class="badge badge-completed tabular">≈ Same · ${r.similarityScore}%</span>`;
+        }
+        if (r.trend === "up") {
+          return `<span class="badge badge-teal tabular">↑ +${r.changePct}%</span>`;
+        }
+        if (r.trend === "down") {
+          return `<span class="badge badge-pending tabular">↓ ${r.changePct}%</span>`;
+        }
+        if (r.trend === "new") {
+          return `<span class="badge badge-partial">New</span>`;
+        }
+        if (r.trend === "stopped") {
+          return `<span class="badge badge-danger">Not Ordered</span>`;
+        }
+        return `<span class="badge badge-neutral">Past Only</span>`;
+      };
+
+      const cardsHtml = rows.length === 0
+        ? `
+          <div class="empty-state">
+            <div class="empty-icon">${icon("search")}</div>
+            <h3 class="empty-title">No items match this filter</h3>
+            <p class="empty-text">Try choosing <strong>All</strong> or loosening the steady band to <strong>±20%</strong>.</p>
+          </div>
+        `
+        : rows.map((r) => {
+            const maxCmp = Math.max(r.prevQty, r.currEvalQty, 1);
+            const prevPct = Math.round((r.prevQty / maxCmp) * 100);
+            const currPct = Math.round((r.currEvalQty / maxCmp) * 100);
+            const maxSpark = Math.max(...r.monthlySeries.map((m) => m.qty), 1);
+            const currBarCls = r.trend === "steady" ? "steady" : r.trend === "up" ? "up" : r.trend === "down" ? "down" : "new";
+
+            return `
+              <div class="analytics-card">
+                <div class="analytics-top">
+                  <div style="min-width:0">
+                    <div class="analytics-item-name">${this.esc(r.itemName)}</div>
+                    <div class="analytics-item-sub">${this.esc(r.retailerName)} · Unit: ${this.esc(r.unit)}${r.lastOrderDate ? ` · Last: ${this.esc(this.fmtDate(r.lastOrderDate))}` : ""}</div>
+                  </div>
+                  ${trendBadge(r)}
+                </div>
+
+                <div class="analytics-metrics tabular">
+                  <span class="metric-pill times">Bought <strong>${r.orderCount}×</strong></span>
+                  <span class="metric-pill">Total <strong>${this.fmtQty(r.totalOrderedQty)} ${this.esc(r.unit)}</strong></span>
+                  ${r.orderCount > 0 ? `<span class="metric-pill">Avg <strong>${this.fmtQty(r.avgQtyPerOrder)}</strong>/order</span>` : ""}
+                  ${r.avgDaysBetween !== null ? `<span class="metric-pill">Every <strong>~${r.avgDaysBetween}d</strong></span>` : ""}
+                </div>
+
+                <div class="cmp-box tabular">
+                  <div class="cmp-row">
+                    <span class="cmp-lbl">${this.esc(meta.prevLabel)}</span>
+                    <div class="cmp-track"><div class="cmp-bar prev" style="width:${prevPct}%"></div></div>
+                    <span class="cmp-val">${this.fmtQty(r.prevQty)}</span>
+                  </div>
+                  <div class="cmp-row">
+                    <span class="cmp-lbl">${this.esc(meta.currLabel)}</span>
+                    <div class="cmp-track"><div class="cmp-bar ${currBarCls}" style="width:${currPct}%"></div></div>
+                    <span class="cmp-val">${this.fmtQty(r.currQty)}${meta.paceActive && r.currQty > 0 ? "*" : ""}</span>
+                  </div>
+                </div>
+
+                <div class="spark-wrap">
+                  <div class="spark-bars" title="Last 6 months quantity">
+                    ${r.monthlySeries.map((m) => {
+                      const h = m.qty > 0 ? Math.max(18, Math.round((m.qty / maxSpark) * 100)) : 8;
+                      return `
+                        <div class="spark-col">
+                          <div class="spark-bar ${m.qty > 0 ? "active" : ""}" style="height:${h}%"></div>
+                          <span class="spark-lbl">${this.esc(m.label[0])}</span>
+                        </div>
+                      `;
+                    }).join("")}
+                  </div>
+                  <div class="spark-meta">
+                    ${r.stabilityLabel ? `<div>6m Pattern: <strong>${this.esc(r.stabilityLabel)}</strong></div>` : ""}
+                    ${r.suggestedQty > 0 ? `<div>Suggested qty: <strong>${this.fmtQty(r.suggestedQty)} ${this.esc(r.unit)}</strong></div>` : ""}
+                  </div>
+                </div>
+              </div>
+            `;
+          }).join("");
+
+      const algoNote = `
+        <div class="algo-note">
+          <strong>How the algorithm works:</strong> Uses a bounded <strong>Symmetric Similarity Score</strong> = <code>1 - |Current - Previous| / max(Current, Previous)</code>. Items within <strong>±${meta.tolerancePct}%</strong> difference in both periods are marked <strong>Almost Same</strong>. 6-month stability uses the <strong>Coefficient of Variation (CV = σ / μ)</strong>, and suggested quantity uses a weighted moving average favoring recent months.${meta.paceActive ? " <em>(*Current month shown as actual; comparison uses daily pace.)</em>" : ""}
+        </div>
+      `;
+
+      return `${controls}${summaryCard}${searchBar}${trendChips}${cardsHtml}${algoNote}`;
     },
 
     bindItems() {
       const main = document.getElementById("main-content");
+      main.querySelectorAll("[data-items-subtab]").forEach((btn) => {
+        btn.addEventListener("click", () => {
+          this.itemsSubTab = btn.dataset.itemsSubtab;
+          this.render();
+        });
+      });
+
+      if (this.itemsSubTab === "analytics") {
+        this.bindItemAnalytics();
+        return;
+      }
+
       const addRet = main.querySelector("#items-add-ret");
       if (addRet) {
         addRet.addEventListener("click", () => this.openRetailerModal());
@@ -897,6 +1205,111 @@
           });
         });
       });
+    },
+
+    bindItemAnalytics() {
+      const main = document.getElementById("main-content");
+      const a = this.analytics;
+
+      const makeOrd = main.querySelector("#an-make-order");
+      if (makeOrd) {
+        makeOrd.addEventListener("click", () => this.navigate("order"));
+        return;
+      }
+
+      const periodSel = main.querySelector("#an-period-select");
+      if (periodSel) {
+        periodSel.addEventListener("change", (e) => {
+          a.period = e.target.value;
+          if (a.period === "all" && a.compareMode === "period") a.compareMode = "mom";
+          this.render();
+        });
+      }
+
+      const retSel = main.querySelector("#an-retailer-select");
+      if (retSel) retSel.addEventListener("change", (e) => { a.retailerId = e.target.value; this.render(); });
+
+      const fromEl = main.querySelector("#an-from-date");
+      if (fromEl) fromEl.addEventListener("change", (e) => { a.fromDate = e.target.value; this.render(); });
+      const toEl = main.querySelector("#an-to-date");
+      if (toEl) toEl.addEventListener("change", (e) => { a.toDate = e.target.value; this.render(); });
+
+      const cmpSel = main.querySelector("#an-compare-select");
+      if (cmpSel) cmpSel.addEventListener("change", (e) => { a.compareMode = e.target.value; this.render(); });
+
+      const tolSel = main.querySelector("#an-tolerance-select");
+      if (tolSel) tolSel.addEventListener("change", (e) => { a.tolerancePct = Number(e.target.value); this.render(); });
+
+      const sortSel = main.querySelector("#an-sort-select");
+      if (sortSel) sortSel.addEventListener("change", (e) => { a.sortBy = e.target.value; this.render(); });
+
+      const paceChk = main.querySelector("#an-pace-check");
+      if (paceChk) paceChk.addEventListener("change", (e) => { a.usePace = e.target.checked; this.render(); });
+
+      const searchInp = main.querySelector("#an-search-input");
+      if (searchInp) {
+        searchInp.addEventListener("input", (e) => {
+          a.search = e.target.value;
+          const pos = e.target.selectionStart;
+          this.render();
+          const next = document.getElementById("an-search-input");
+          if (next) {
+            next.focus();
+            next.setSelectionRange(pos, pos);
+          }
+        });
+      }
+      const searchClr = main.querySelector("#an-search-clear");
+      if (searchClr) searchClr.addEventListener("click", () => { a.search = ""; this.render(); });
+
+      main.querySelectorAll("[data-trend-filter]").forEach((btn) => {
+        btn.addEventListener("click", () => {
+          a.trendFilter = btn.dataset.trendFilter;
+          this.render();
+        });
+      });
+
+      const getExportData = () => {
+        const res = Store.analyzeItemUsage(a);
+        const ret = a.retailerId !== "all" ? Store.getRetailer(a.retailerId) : null;
+        return { res, retName: ret ? ret.name : "All Retailers", periodLabel: this.getAnalyticsPeriodLabel() };
+      };
+
+      const pdfBtn = main.querySelector("#an-export-pdf");
+      if (pdfBtn) {
+        pdfBtn.addEventListener("click", () => {
+          const { res, retName, periodLabel } = getExportData();
+          const out = PDFHelper.downloadAnalyticsPDF(res.rows, res.meta, Store.state.settings, periodLabel, retName);
+          if (out.ok) this.toast(`Saved ${out.fileName}`, "success");
+          else this.toast("Opened printable view", "warn");
+        });
+      }
+
+      const shareBtn = main.querySelector("#an-share-pdf");
+      if (shareBtn) {
+        shareBtn.addEventListener("click", async () => {
+          const { res, retName, periodLabel } = getExportData();
+          const out = await PDFHelper.shareAnalyticsPDF(res.rows, res.meta, Store.state.settings, periodLabel, retName);
+          if (out.ok && out.method === "native-share") this.toast("Analysis PDF shared!", "success");
+          else if (out.ok && out.method === "downloaded-fallback") this.toast("Analysis PDF downloaded!", "info");
+        });
+      }
+
+      const csvBtn = main.querySelector("#an-export-csv");
+      if (csvBtn) {
+        csvBtn.addEventListener("click", () => {
+          const { res } = getExportData();
+          const csv = Store.exportAnalyticsCSV(res.rows, res.meta);
+          const blob = new Blob([csv], { type: "text/csv;charset=utf-8;" });
+          const url = URL.createObjectURL(blob);
+          const link = document.createElement("a");
+          link.href = url;
+          link.download = `shopstock-item-analysis-${Store.todayISO()}.csv`;
+          link.click();
+          setTimeout(() => URL.revokeObjectURL(url), 1000);
+          this.toast("Analysis CSV exported!", "success");
+        });
+      }
     },
 
     // =========================================================================
@@ -1404,6 +1817,7 @@
           <div class="history-summary-top">
             <div class="history-summary-title">${this.esc(this.getOrdersPeriodLabel())} Summary</div>
             <div class="history-export-btns">
+              <button type="button" class="btn btn-outline btn-sm" id="btn-history-analyze" style="min-height:30px;padding:0 9px;font-size:12px">${icon("barChart")} Analyze</button>
               <button type="button" class="btn btn-outline btn-sm" id="btn-history-pdf" ${filtered.length === 0 ? "disabled" : ""} style="min-height:30px;padding:0 9px;font-size:12px">${icon("download")} PDF</button>
               <button type="button" class="btn btn-secondary btn-sm" id="btn-history-csv" ${filtered.length === 0 ? "disabled" : ""} style="min-height:30px;padding:0 9px;font-size:12px">${icon("fileText")} CSV</button>
             </div>
@@ -1528,6 +1942,18 @@
           this.render();
         });
       });
+
+      const analyzeBtn = main.querySelector("#btn-history-analyze");
+      if (analyzeBtn) {
+        analyzeBtn.addEventListener("click", () => {
+          this.analytics.period = this.ordersPeriod;
+          this.analytics.fromDate = this.ordersFromDate;
+          this.analytics.toDate = this.ordersToDate;
+          this.analytics.retailerId = this.ordersRetailerFilter;
+          this.itemsSubTab = "analytics";
+          this.navigate("items");
+        });
+      }
 
       const pdfBtn = main.querySelector("#btn-history-pdf");
       if (pdfBtn) {
