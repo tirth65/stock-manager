@@ -1,0 +1,87 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover" />
+  <title>ShopStock — Stock &amp; Order Manager</title>
+  <meta name="description" content="Simple mobile-friendly stock ordering, PDF sharing, and receiving tracker for your shop." />
+  <meta name="theme-color" content="#0f766e" />
+  <meta name="apple-mobile-web-app-capable" content="yes" />
+  <meta name="apple-mobile-web-app-status-bar-style" content="default" />
+  <meta name="apple-mobile-web-app-title" content="ShopStock" />
+  <link rel="manifest" href="manifest.json" />
+  <link rel="icon" type="image/svg+xml" href="icons/icon.svg" />
+  <link rel="apple-touch-icon" href="icons/icon.svg" />
+  <link rel="stylesheet" href="styles.css" />
+</head>
+<body>
+  <div class="app-shell">
+    <!-- Top Header -->
+    <header class="app-header" id="app-header">
+      <div class="header-left">
+        <button type="button" class="icon-btn header-back hidden" id="header-back-btn" aria-label="Go back"></button>
+        <div class="header-titles">
+          <h1 class="header-title" id="header-title">ShopStock</h1>
+          <p class="header-subtitle" id="header-subtitle">Your shop stock &amp; orders</p>
+        </div>
+      </div>
+      <div class="header-right">
+        <button type="button" class="icon-btn" id="header-action-btn" aria-label="Quick action" hidden></button>
+        <button type="button" class="icon-btn" id="header-settings-btn" aria-label="Settings"></button>
+      </div>
+    </header>
+
+    <!-- Main Scrollable Content -->
+    <main class="app-main" id="main-content" aria-live="polite"></main>
+
+    <!-- Sticky Action Bar (used in New Order & Order Receiving views) -->
+    <div class="sticky-bar hidden" id="sticky-bar"></div>
+
+    <!-- Bottom Navigation -->
+    <nav class="bottom-nav" id="bottom-nav" aria-label="Main navigation">
+      <button type="button" class="nav-item active" data-tab="home">
+        <span class="nav-icon" data-icon="home"></span>
+        <span class="nav-label">Home</span>
+      </button>
+      <button type="button" class="nav-item" data-tab="retailers">
+        <span class="nav-icon" data-icon="store"></span>
+        <span class="nav-label">Retailers</span>
+      </button>
+      <button type="button" class="nav-item" data-tab="items">
+        <span class="nav-icon" data-icon="grid"></span>
+        <span class="nav-label">Items</span>
+      </button>
+      <button type="button" class="nav-item" data-tab="order">
+        <span class="nav-icon nav-icon-order" data-icon="cart"></span>
+        <span class="nav-label">New Order</span>
+      </button>
+      <button type="button" class="nav-item" data-tab="orders">
+        <span class="nav-icon-wrap">
+          <span class="nav-icon" data-icon="clipboard"></span>
+          <span class="nav-badge hidden" id="orders-nav-badge">0</span>
+        </span>
+        <span class="nav-label">Orders</span>
+      </button>
+    </nav>
+  </div>
+
+  <!-- Modal / Bottom Sheet Container -->
+  <div class="modal-root hidden" id="modal-root" role="dialog" aria-modal="true"></div>
+
+  <!-- Toast Container -->
+  <div class="toast-root" id="toast-root" aria-live="polite"></div>
+
+  <!-- Hidden file input for JSON restore -->
+  <input type="file" id="restore-file-input" accept="application/json,.json" hidden />
+
+  <!-- PDF Libraries (cached offline by service worker after first load) -->
+  <script defer src="https://cdn.jsdelivr.net/npm/jspdf@2.5.2/dist/jspdf.umd.min.js"></script>
+  <script defer src="https://cdn.jsdelivr.net/npm/jspdf-autotable@3.8.4/dist/jspdf.plugin.autotable.min.js"></script>
+
+  <!-- App Scripts -->
+  <script defer src="js/icons.js"></script>
+  <script defer src="js/store.js"></script>
+  <script defer src="js/pdf.js"></script>
+  <script defer src="js/app.js"></script>
+</body>
+</html>
